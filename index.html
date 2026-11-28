@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#4b5d52">
+<title>わたしのクローゼット</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:0 16px 96px;font-family:system-ui,sans-serif;background:#f6f5f1;color:#222}
+h1{font-size:1.2rem}
+button,select,input,textarea,.btn{font:inherit;border:1px solid #bbb;border-radius:10px;padding:10px;background:#fff;color:#222}
+button.primary{background:#4b5d52;color:#fff;border-color:#4b5d52}
+#chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:8px}
+#chips button{white-space:nowrap;border-radius:99px}
+#chips button[aria-pressed=true]{background:#4b5d52;color:#fff}
+.filters{display:flex;gap:8px;margin:4px 0 12px}
+.filters select{flex:1;min-width:0}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+.card{padding:0;overflow:hidden;text-align:left;display:flex;flex-direction:column;justify-content:flex-start}
+.card img{width:100%;aspect-ratio:1;object-fit:cover;display:block}
+.card span{display:block;padding:4px 6px;font-size:.75rem}
+#add{position:fixed;right:16px;bottom:16px;border-radius:99px;padding:16px 22px;box-shadow:0 4px 12px #0004}
+dialog{width:min(94vw,440px);border:0;border-radius:16px;padding:16px}
+dialog label{display:block;margin-top:10px;font-size:.85rem}
+dialog label>*{display:block;width:100%;margin-top:4px}
+.row{display:flex;gap:8px;margin-top:14px}
+.row>*{flex:1;text-align:center}
+input[type=file]{display:none}
+#preview{display:flex;gap:6px;overflow-x:auto;margin-top:8px}
+#preview img{height:110px;border-radius:8px}
+footer{margin-top:32px;font-size:.8rem;color:#555}
+</style>
+</head>
+<body>
+<h1>わたしのクローゼット</h1>
+<div id="chips"></div>
+<div class="filters">
+  <select id="fSeason" aria-label="季節で絞り込み"></select>
+  <select id="fStatus" aria-label="状態で絞り込み"></select>
+</div>
+<p id="summary"></p>
+<div id="grid"></div>
+
+<footer>
+  <p>写真と記録はこの端末のブラウザ内だけに保存されます。ブラウザのデータを消すと失われるので、ときどきバックアップしてください。</p>
+  <div class="row">
+    <button id="export">バックアップ保存</button>
+    <label class="btn">読み込み<input id="import" type="file" accept=".json,application/json"></label>
+  </div>
+</footer>
+
+<button id="add" class="primary">＋ 追加</button>
+
+<dialog id="dlg">
+<form id="form">
+  <div class="row">
+    <label class="btn">カメラで撮る<input id="camera" type="file" accept="image/*" capture="environment"></label>
+    <label class="btn">写真から選ぶ<input id="gallery" type="file" accept="image/*" multiple></label>
+  </div>
+  <div id="preview"></div>
+  <label>分類<select id="category"></select></label>
+  <label>新しい分類名（入力するとこちらを使う）<input id="newCategory" maxlength="20"></label>
+  <label>季節<select id="season"></select></label>
+  <label>状態<select id="status"></select></label>
+  <label>枚数<input id="count" type="number" min="1" max="999" value="1" required></label>
+  <label>メモ<textarea id="memo" rows="2" maxlength="300"></textarea></label>
+  <div class="row">
+    <button type="button" id="del">削除</button>
+    <button type="button" id="cancel">閉じる</button>
+    <button class="primary" id="save">保存</button>
+  </div>
+</form>
+</dialog>
+
+<script>
+const CATS = ['トップス','ボトムス','ワンピース','アウター','ブラ','ショーツ','インナー','靴下・タイツ','パジャマ','靴','バッグ','その他'];
+const SEASONS = ['通年','春秋','夏','冬'];
+const STATUSES = ['使用中','手放し候補'];
+const $ = id => document.getElementById(id);
+let db, items = [], filterCat = '', editing = null, photos = [], urls = [], previewUrls = [], busy = false;
+
+const wait = req => new Promise((ok, ng) => { req.onsuccess = () => ok(req.result); req.onerror = () => ng(req.error); });
+function openDB() {
+  const r = indexedDB.open('my-closet', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('items', { keyPath: 'id' });
+  return wait(r);
+}
+const done = tx => new Promise((ok, ng) => { tx.oncomplete = ok; tx.onabort = () => ng(tx.error); });
+async function write(fn) {
+  const tx = db.transaction('items', 'readwrite');
+  fn(tx.objectStore('items'));
+  await done(tx);
+}
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const categories = () => [...new Set([...CATS, ...items.map(i => i.category)])];
+
+function options(sel, list, value, allLabel) {
+  sel.replaceChildren();
+  if (allLabel) sel.add(new Option(allLabel, ''));
+  list.forEach(v => sel.add(new Option(v, v)));
+  sel.value = value ?? (allLabel ? '' : list[0]);
+}
+
+async function load() {
+  items = await wait(db.transaction('items').objectStore('items').getAll());
+  items.sort((a, b) => b.createdAt - a.createdAt);
+  render();
+}
+
+function render() {
+  const total = list => list.reduce((n, i) => n + i.count, 0);
+  if (filterCat && !items.some(i => i.category === filterCat)) filterCat = '';
+  $('chips').replaceChildren(...['', ...categories().filter(c => items.some(i => i.category === c))].map(c => {
+    const b = document.createElement('button');
+    b.textContent = `${c || 'すべて'} ${total(c ? items.filter(i => i.category === c) : items)}`;
+    b.setAttribute('aria-pressed', c === filterCat);
+    b.onclick = () => { filterCat = c; render(); };
+    return b;
+  }));
+  const s = $('fSeason').value, st = $('fStatus').value;
+  const shown = items.filter(i => (!filterCat || i.category === filterCat) && (!s || i.season === s) && (!st || i.status === st));
+  $('summary').textContent = items.length ? `表示中：${total(shown)}枚` : '「＋ 追加」から最初の1着を登録してください。';
+  urls.forEach(URL.revokeObjectURL); urls = [];
+  $('grid').replaceChildren(...shown.map(i => {
+    const b = document.createElement('button'), img = new Image(), t = document.createElement('span');
+    b.className = 'card';
+    const u = URL.createObjectURL(i.photo); urls.push(u);
+    img.src = u; img.alt = i.memo || i.category;
+    t.textContent = `${i.category}${i.count > 1 ? ' ×' + i.count : ''}${i.status === '手放し候補' ? '（手放し候補）' : ''}`;
+    b.append(img, t);
+    b.onclick = () => openForm(i);
+    return b;
+  }));
+}
+
+function showPreview() {
+  previewUrls.forEach(URL.revokeObjectURL);
+  previewUrls = photos.map(p => URL.createObjectURL(p));
+  $('preview').replaceChildren(...previewUrls.map(u => { const i = new Image(); i.src = u; i.alt = '選んだ写真'; return i; }));
+}
+
+function openForm(item) {
+  editing = item || null;
+  photos = item ? [item.photo] : [];
+  $('gallery').multiple = !item;
+  options($('category'), categories(), item?.category || filterCat || CATS[0]);
+  options($('season'), SEASONS, item?.season);
+  options($('status'), STATUSES, item?.status);
+  $('newCategory').value = '';
+  $('count').value = item?.count || 1;
+  $('memo').value = item?.memo || '';
+  $('del').hidden = !item;
+  showPreview();
+  $('dlg').showModal();
+}
+
+// 容量節約のため長辺1000pxに縮小する
+async function shrink(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const k = Math.min(1, 1000 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  return new Promise((ok, ng) => c.toBlob(b => b ? ok(b) : ng(new Error('変換失敗')), 'image/jpeg', 0.82));
+}
+
+for (const id of ['camera', 'gallery']) $(id).onchange = async e => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  busy = true; $('save').disabled = true;
+  try {
+    const out = [];
+    for (const f of files) out.push(await shrink(f));
+    photos = editing ? out.slice(0, 1) : out;
+    showPreview();
+  } catch { alert('この写真は読み込めませんでした。JPEGかPNGで試してください。'); }
+  busy = false; $('save').disabled = false;
+};
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  if (busy) return;
+  if (!photos.length) return alert('写真を選んでください。');
+  const data = {
+    category: $('newCategory').value.trim() || $('category').value,
+    season: $('season').value, status: $('status').value,
+    count: Math.max(1, parseInt($('count').value, 10) || 1),
+    memo: $('memo').value.trim()
+  };
+  busy = true; $('save').disabled = true;
+  try {
+    await write(store => photos.forEach((photo, n) => store.put({
+      ...data, photo,
+      id: editing ? editing.id : newId(),
+      createdAt: editing ? editing.createdAt : Date.now() + n
+    })));
+    $('dlg').close();
+    await load();
+    navigator.storage?.persist?.();
+  } catch { alert('保存できませんでした。端末の空き容量を確認してください。'); }
+  busy = false; $('save').disabled = false;
+};
+
+$('add').onclick = () => openForm();
+$('cancel').onclick = () => $('dlg').close();
+$('del').onclick = async () => {
+  if (!confirm('この登録を削除しますか？')) return;
+  await write(s => s.delete(editing.id));
+  $('dlg').close(); await load();
+};
+
+const toDataURL = blob => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(blob); });
+function toBlob(url) {
+  const m = /^data:(image\/(?:jpeg|png));base64,(.+)$/.exec(url);
+  if (!m) throw new Error('形式エラー');
+  return new Blob([Uint8Array.from(atob(m[2]), c => c.charCodeAt(0))], { type: m[1] });
+}
+
+$('export').onclick = async () => {
+  const out = [];
+  for (const i of items) out.push({ ...i, photo: await toDataURL(i.photo) });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], { type: 'application/json' }));
+  a.download = `closet-backup-${new Date().toLocaleDateString('sv')}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+};
+
+$('import').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const list = JSON.parse(await f.text()).map(i => {
+      if (typeof i.id !== 'string' || typeof i.category !== 'string') throw new Error('形式エラー');
+      return {
+        id: i.id, category: i.category, photo: toBlob(i.photo),
+        season: SEASONS.includes(i.season) ? i.season : SEASONS[0],
+        status: STATUSES.includes(i.status) ? i.status : STATUSES[0],
+        count: Math.max(1, parseInt(i.count, 10) || 1),
+        memo: String(i.memo || ''), createdAt: Number(i.createdAt) || Date.now()
+      };
+    });
+    if (!confirm(`${list.length}件を読み込みます。同じ登録は上書きされます。`)) return;
+    await write(s => list.forEach(i => s.put(i)));
+    await load();
+  } catch { alert('バックアップを読み込めませんでした。'); }
+};
+
+options($('fSeason'), SEASONS, '', 'すべての季節');
+options($('fStatus'), STATUSES, '', 'すべての状態');
+$('fSeason').onchange = $('fStatus').onchange = render;
+openDB().then(d => { db = d; return load(); })
+  .catch(() => { $('summary').textContent = '保存領域を開けません。シークレットモードを解除して開き直してください。'; $('add').disabled = true; });
+</script>
+</body>
+</html>
