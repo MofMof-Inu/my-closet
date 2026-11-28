@@ -20,13 +20,11 @@ header{display:flex;justify-content:space-between;align-items:center}
 #active button{white-space:nowrap;padding:6px 12px}
 fieldset{border:0;padding:0;margin:10px 0 0}
 legend{font-size:.85rem;padding:0}
-.seasons{display:flex;flex-wrap:wrap;gap:4px 16px}
-.seasons label{display:flex;align-items:center;gap:6px;margin:0;padding:8px 0;font-size:1rem}
+.seasons{display:flex;flex-wrap:wrap;gap:4px 10px}
+.seasons label{display:flex;align-items:center;gap:4px;margin:0;padding:8px 0;font-size:1rem}
 .seasons input{appearance:none;width:22px;height:22px;margin:0;padding:0;border:2px solid #888;border-radius:50%}
 .seasons input:checked{border:7px solid #4b5d52}
 .stack>*{display:block;width:100%;margin-top:10px;text-align:center;font-size:1rem}
-.filters{display:flex;gap:8px;margin:4px 0 12px}
-.filters select{flex:1;min-width:0}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
 .card{padding:0;overflow:hidden;text-align:left;display:flex;flex-direction:column;justify-content:flex-start}
 .card img{width:100%;aspect-ratio:1;object-fit:cover;display:block}
@@ -47,12 +45,16 @@ input[type=file]{display:none}
 .icons button{width:40px;height:40px;display:flex;align-items:center;justify-content:center;border:0;background:none;padding:0;font-size:1.35rem}
 header h1{margin:0;font-size:1.05rem}
 header{padding:2px 0}
-.filters select{height:34px;padding:2px 8px;font-size:.85rem}
-.filters{margin:0 0 6px}
 .chips{gap:6px;padding-bottom:4px}
 .chips button,#subChips button{height:32px;padding:0 12px;font-size:.85rem;line-height:1}
 #subChips button{height:30px;font-size:.8rem}
 #summary{margin:4px 0 8px;font-size:.85rem}
+.filters{margin:0 0 4px}
+.frow{display:flex;align-items:center;gap:10px;font-size:.8rem}
+.frow>.seasons{flex:1;flex-wrap:nowrap;overflow-x:auto;gap:14px}
+.frow .seasons label{flex:none;white-space:nowrap;gap:4px;padding:5px 0;font-size:.85rem}
+.frow .seasons input{width:20px;height:20px}
+.frow .seasons input:checked{border-width:6px}
 </style>
 </head>
 <body>
@@ -64,8 +66,8 @@ header{padding:2px 0}
   </div>
 </header>
 <div class="filters">
-  <select id="fSeason" aria-label="季節で絞り込み"></select>
-  <select id="fColor" aria-label="色で絞り込み"></select>
+  <div class="frow"><span>季節</span><div id="fSeason" class="seasons" role="group" aria-label="季節で絞り込み"></div></div>
+  <div class="frow"><span>色</span><div id="fColor" class="seasons" role="group" aria-label="色で絞り込み"></div></div>
 </div>
 <div id="chips" class="chips" aria-label="分類"></div>
 <div id="subChips" class="chips" aria-label="サブカテゴリ"></div>
@@ -119,7 +121,7 @@ header{padding:2px 0}
   <label>サブカテゴリ（自由入力）<input id="sub" maxlength="20" autocomplete="off" placeholder="例：パンツ、コート"></label>
   <div id="subList" class="suggest"></div>
   <label id="sleeveRow">袖の長さ<select id="sleeve"></select></label>
-  <label>色<select id="color"></select></label>
+  <fieldset><legend>色（複数選択可）</legend><div id="color" class="seasons"></div></fieldset>
   <label>ブランド<input id="brand" maxlength="40" autocomplete="off"></label>
   <div id="brandList" class="suggest"></div>
   <label>金額（1枚あたり・円）<input id="price" type="number" min="0" max="99999999" step="1" inputmode="numeric"></label>
@@ -145,7 +147,23 @@ function seasonsOf(i) {
   const valid = SEASONS.filter(v => list.includes(v));
   return valid.length ? valid : [SEASONS[0]];
 }
-function normalize({ season, ...i }) { return { ...i, seasons: seasonsOf({ ...i, season }) }; }
+// 前の版の色（1つだけ）も引き継ぐ
+function colorsOf(i) {
+  const list = Array.isArray(i.colors) ? i.colors : [i.color];
+  return COLORS.slice(1).filter(v => list.includes(v));
+}
+function normalize({ season, color, ...i }) {
+  return { ...i, seasons: seasonsOf({ ...i, season }), colors: colorsOf({ ...i, color }) };
+}
+function checks(id, values, checked = []) {
+  $(id).replaceChildren(...values.map(v => {
+    const label = document.createElement('label'), box = document.createElement('input');
+    box.type = 'checkbox'; box.value = v; box.checked = checked.includes(v);
+    label.append(box, v);
+    return label;
+  }));
+}
+const checkedValues = id => [...$(id).querySelectorAll('input:checked')].map(b => b.value);
 const STATUSES = ['使用中','手放し候補'];
 const NEW_CATEGORY = '__new__';
 const SLEEVE_CATS = ['トップス','インナー'];
@@ -187,10 +205,10 @@ const fold = v => String(v || '').normalize('NFKC').toLowerCase();
 const within = (v, min, max) => (min === '' && max === '') ||
   (v !== '' && v != null && (min === '' || v >= Number(min)) && (max === '' || v <= Number(max)));
 function matches(i) {
-  const q = query, season = $('fSeason').value, color = $('fColor').value;
+  const q = query, seasons = checkedValues('fSeason'), colors = checkedValues('fColor');
   return (!filterCat || i.category === filterCat) && (!filterSub || i.sub === filterSub)
-    && (!season || i.seasons.includes(season))
-    && (!color || (i.color || COLORS[0]) === color)
+    && (!seasons.length || seasons.some(v => i.seasons.includes(v)))
+    && (!colors.length || colors.some(v => v === COLORS[0] ? !i.colors.length : i.colors.includes(v)))
     && fold(q.qMemo).split(/\s+/).every(w => fold(i.memo).includes(w))
     && fold(i.brand).includes(fold(q.qBrand).trim())
     && fold(i.shop).includes(fold(q.qShop).trim())
@@ -269,13 +287,7 @@ function openForm(item) {
   $('gallery').multiple = !item;
   options($('category'), categories(), item?.category || filterCat || CATS[0]);
   $('category').add(new Option('（新しい分類名を入力）', NEW_CATEGORY));
-  const checked = item ? item.seasons : [SEASONS[0]];
-  $('season').replaceChildren(...SEASONS.map(v => {
-    const label = document.createElement('label'), box = document.createElement('input');
-    box.type = 'checkbox'; box.value = v; box.checked = checked.includes(v);
-    label.append(box, v);
-    return label;
-  }));
+  checks('season', SEASONS, item ? item.seasons : [SEASONS[0]]);
   options($('status'), STATUSES, item?.status);
   $('newCategory').value = '';
   $('count').value = item?.count || 1;
@@ -284,7 +296,7 @@ function openForm(item) {
   $('pickers').hidden = !!item;
   $('sub').value = item?.sub || '';
   options($('sleeve'), SLEEVES, item?.sleeve || SLEEVES[0]);
-  options($('color'), COLORS, item?.color || COLORS[0]);
+  checks('color', COLORS.slice(1), item?.colors);
   $('brand').value = item?.brand || '';
   $('price').value = item?.price ?? '';
   suggest('brandList', 'brand', items.map(i => i.brand));
@@ -327,14 +339,14 @@ $('form').onsubmit = async e => {
   e.preventDefault();
   if (busy) return;
   if (!photos.length) return alert('写真を選んでください。');
-  const seasons = [...$('season').querySelectorAll('input:checked')].map(b => b.value);
+  const seasons = checkedValues('season');
   if (!seasons.length) return alert('季節を1つ以上選んでください。');
   if (!formCategory()) return alert('新しい分類名を入力してください。');
   const data = {
     category: formCategory(),
     sub: $('sub').value.trim(),
     sleeve: SLEEVE_CATS.includes(formCategory()) && $('sleeve').value !== SLEEVES[0] ? $('sleeve').value : '',
-    color: $('color').value === COLORS[0] ? '' : $('color').value,
+    colors: checkedValues('color'),
     brand: $('brand').value.trim(),
     price: toPrice($('price').value),
     shop: $('shop').value.trim(),
@@ -394,7 +406,7 @@ $('import').onchange = async e => {
         id: i.id, category: i.category, photo: toBlob(i.photo),
         sub: String(i.sub || ''), brand: String(i.brand || ''), price: toPrice(i.price), shop: String(i.shop || ''),
         sleeve: SLEEVES.includes(i.sleeve) ? i.sleeve : '',
-        color: COLORS.includes(i.color) ? i.color : '',
+        colors: colorsOf(i),
         seasons: seasonsOf(i),
         status: STATUSES.includes(i.status) ? i.status : STATUSES[0],
         count: Math.max(1, parseInt(i.count, 10) || 1),
@@ -409,8 +421,8 @@ $('import').onchange = async e => {
 };
 
 const LABELS = { qMemo:'メモ', qBrand:'ブランド', qShop:'購入場所', qSleeve:'袖', qStatus:'状態', qPriceMin:'金額の下限', qPriceMax:'金額の上限', qCountMin:'枚数の下限', qCountMax:'枚数の上限' };
-options($('fSeason'), SEASONS, '', 'すべての季節');
-options($('fColor'), COLORS, '', 'すべての色');
+checks('fSeason', SEASONS);
+checks('fColor', [...COLORS.slice(1), COLORS[0]]);
 options($('qSleeve'), SLEEVES.slice(1), '', '指定なし');
 options($('qStatus'), STATUSES, '', '指定なし');
 $('fSeason').onchange = $('fColor').onchange = render;
