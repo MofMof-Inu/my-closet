@@ -28,8 +28,10 @@ dialog label>*{display:block;width:100%;margin-top:4px}
 .row{display:flex;gap:8px;margin-top:14px}
 .row>*{flex:1;text-align:center}
 input[type=file]{display:none}
-#preview{display:flex;gap:6px;overflow-x:auto;margin-top:8px}
-#preview img{height:110px;border-radius:8px}
+#preview img{display:block;width:100%;height:auto;border-radius:8px;margin-top:8px}
+.suggest{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.suggest button{border-radius:99px;padding:6px 12px;font-size:.85rem}
+[hidden]{display:none!important}
 footer{margin-top:32px;font-size:.8rem;color:#555}
 </style>
 </head>
@@ -55,13 +57,20 @@ footer{margin-top:32px;font-size:.8rem;color:#555}
 
 <dialog id="dlg">
 <form id="form">
-  <div class="row">
+  <div class="row" id="pickers">
     <label class="btn">カメラで撮る<input id="camera" type="file" accept="image/*" capture="environment"></label>
     <label class="btn">写真から選ぶ<input id="gallery" type="file" accept="image/*" multiple></label>
   </div>
   <div id="preview"></div>
   <label>分類<select id="category"></select></label>
   <label>新しい分類名（入力するとこちらを使う）<input id="newCategory" maxlength="20"></label>
+  <label>サブカテゴリ（自由入力）<input id="sub" maxlength="20" autocomplete="off" placeholder="例：パンツ、コート"></label>
+  <div id="subList" class="suggest"></div>
+  <label id="sleeveRow">袖の長さ<select id="sleeve"></select></label>
+  <label>色<select id="color"></select></label>
+  <label>ブランド<input id="brand" maxlength="40" autocomplete="off"></label>
+  <div id="brandList" class="suggest"></div>
+  <label>金額（1枚あたり・円）<input id="price" type="number" min="0" max="99999999" step="1" inputmode="numeric"></label>
   <label>季節<select id="season"></select></label>
   <label>状態<select id="status"></select></label>
   <label>枚数<input id="count" type="number" min="1" max="999" value="1" required></label>
@@ -75,9 +84,12 @@ footer{margin-top:32px;font-size:.8rem;color:#555}
 </dialog>
 
 <script>
-const CATS = ['トップス','ボトムス','ワンピース','アウター','ブラ','ショーツ','インナー','靴下・タイツ','パジャマ','靴','バッグ','その他'];
+const CATS = ['トップス','ボトムス','ワンピース','アウター','ブラ','ショーツ','インナー','靴下','タイツ','パジャマ','靴','バッグ','その他'];
 const SEASONS = ['通年','春秋','夏','冬'];
 const STATUSES = ['使用中','手放し候補'];
+const SLEEVES = ['未設定','長袖','半袖','袖無し'];
+const COLORS = ['未設定','白','黒','グレー','ベージュ','茶','ネイビー','青','緑','黄','オレンジ','赤','ピンク','紫','金・銀','柄・マルチ'];
+const toPrice = v => v === '' || v == null || !(Number(v) >= 0) ? '' : Math.round(Number(v));
 const $ = id => document.getElementById(id);
 let db, items = [], filterCat = '', editing = null, photos = [], urls = [], previewUrls = [], busy = false;
 
@@ -128,7 +140,7 @@ function render() {
     b.className = 'card';
     const u = URL.createObjectURL(i.photo); urls.push(u);
     img.src = u; img.alt = i.memo || i.category;
-    t.textContent = `${i.category}${i.count > 1 ? ' ×' + i.count : ''}${i.status === '手放し候補' ? '（手放し候補）' : ''}`;
+    t.textContent = `${i.category}${i.sub ? ' / ' + i.sub : ''}${i.count > 1 ? ' ×' + i.count : ''}${i.status === '手放し候補' ? '（手放し候補）' : ''}`;
     b.append(img, t);
     b.onclick = () => openForm(i);
     return b;
@@ -139,6 +151,23 @@ function showPreview() {
   previewUrls.forEach(URL.revokeObjectURL);
   previewUrls = photos.map(p => URL.createObjectURL(p));
   $('preview').replaceChildren(...previewUrls.map(u => { const i = new Image(); i.src = u; i.alt = '選んだ写真'; return i; }));
+}
+
+const formCategory = () => $('newCategory').value.trim() || $('category').value;
+
+// 過去に入力した値をボタンにして使い回す
+function suggest(box, input, values) {
+  $(box).replaceChildren(...[...new Set(values.filter(Boolean))].map(v => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = v;
+    b.onclick = () => { $(input).value = v; };
+    return b;
+  }));
+}
+function updateFields() {
+  const c = formCategory();
+  $('sleeveRow').hidden = c !== 'トップス';
+  suggest('subList', 'sub', items.filter(i => i.category === c).map(i => i.sub));
 }
 
 function openForm(item) {
@@ -152,8 +181,17 @@ function openForm(item) {
   $('count').value = item?.count || 1;
   $('memo').value = item?.memo || '';
   $('del').hidden = !item;
+  $('pickers').hidden = !!item;
+  $('sub').value = item?.sub || '';
+  options($('sleeve'), SLEEVES, item?.sleeve || SLEEVES[0]);
+  options($('color'), COLORS, item?.color || COLORS[0]);
+  $('brand').value = item?.brand || '';
+  $('price').value = item?.price ?? '';
+  suggest('brandList', 'brand', items.map(i => i.brand));
+  updateFields();
   showPreview();
   $('dlg').showModal();
+  $('dlg').scrollTop = 0;
 }
 
 // 容量節約のため長辺1000pxに縮小する
@@ -188,7 +226,12 @@ $('form').onsubmit = async e => {
   if (busy) return;
   if (!photos.length) return alert('写真を選んでください。');
   const data = {
-    category: $('newCategory').value.trim() || $('category').value,
+    category: formCategory(),
+    sub: $('sub').value.trim(),
+    sleeve: formCategory() === 'トップス' && $('sleeve').value !== SLEEVES[0] ? $('sleeve').value : '',
+    color: $('color').value === COLORS[0] ? '' : $('color').value,
+    brand: $('brand').value.trim(),
+    price: toPrice($('price').value),
     season: $('season').value, status: $('status').value,
     count: Math.max(1, parseInt($('count').value, 10) || 1),
     memo: $('memo').value.trim()
@@ -208,6 +251,8 @@ $('form').onsubmit = async e => {
 };
 
 $('add').onclick = () => openForm();
+$('category').onchange = () => { $('sub').value = ''; updateFields(); };
+$('newCategory').oninput = updateFields;
 $('cancel').onclick = () => $('dlg').close();
 $('del').onclick = async () => {
   if (!confirm('この登録を削除しますか？')) return;
@@ -241,6 +286,9 @@ $('import').onchange = async e => {
       if (typeof i.id !== 'string' || typeof i.category !== 'string') throw new Error('形式エラー');
       return {
         id: i.id, category: i.category, photo: toBlob(i.photo),
+        sub: String(i.sub || ''), brand: String(i.brand || ''), price: toPrice(i.price),
+        sleeve: SLEEVES.includes(i.sleeve) ? i.sleeve : '',
+        color: COLORS.includes(i.color) ? i.color : '',
         season: SEASONS.includes(i.season) ? i.season : SEASONS[0],
         status: STATUSES.includes(i.status) ? i.status : STATUSES[0],
         count: Math.max(1, parseInt(i.count, 10) || 1),
