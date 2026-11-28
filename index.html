@@ -55,6 +55,10 @@ header{padding:2px 0}
 .frow .seasons label{flex:none;white-space:nowrap;gap:4px;padding:5px 0;font-size:.85rem}
 .frow .seasons input{width:20px;height:20px}
 .frow .seasons input:checked{border-width:6px}
+#fSeason{gap:6px}
+#fSeason label{gap:2px;font-size:.8rem}
+#fSeason input{width:18px;height:18px}
+#fSeason input:checked{border-width:5px}
 </style>
 </head>
 <body>
@@ -164,6 +168,15 @@ function checks(id, values, checked = []) {
   }));
 }
 const checkedValues = id => [...$(id).querySelectorAll('input:checked')].map(b => b.value);
+const ALL = 'すべて';
+const filterValues = id => checkedValues(id).filter(v => v !== ALL);
+// 「すべて」と個別の項目は、どちらか一方だけが選ばれる
+function onFilter(e) {
+  const boxes = [...e.currentTarget.querySelectorAll('input')], [all, ...rest] = boxes;
+  if (e.target === all) rest.forEach(b => b.checked = false);
+  all.checked = !rest.some(b => b.checked);
+  render();
+}
 const STATUSES = ['使用中','手放し候補'];
 const NEW_CATEGORY = '__new__';
 const SLEEVE_CATS = ['トップス','インナー'];
@@ -205,7 +218,7 @@ const fold = v => String(v || '').normalize('NFKC').toLowerCase();
 const within = (v, min, max) => (min === '' && max === '') ||
   (v !== '' && v != null && (min === '' || v >= Number(min)) && (max === '' || v <= Number(max)));
 function matches(i) {
-  const q = query, seasons = checkedValues('fSeason'), colors = checkedValues('fColor');
+  const q = query, seasons = filterValues('fSeason'), colors = filterValues('fColor');
   return (!filterCat || i.category === filterCat) && (!filterSub || i.sub === filterSub)
     && (!seasons.length || seasons.some(v => i.seasons.includes(v)))
     && (!colors.length || colors.some(v => v === COLORS[0] ? !i.colors.length : i.colors.includes(v)))
@@ -421,11 +434,11 @@ $('import').onchange = async e => {
 };
 
 const LABELS = { qMemo:'メモ', qBrand:'ブランド', qShop:'購入場所', qSleeve:'袖', qStatus:'状態', qPriceMin:'金額の下限', qPriceMax:'金額の上限', qCountMin:'枚数の下限', qCountMax:'枚数の上限' };
-checks('fSeason', SEASONS);
-checks('fColor', [...COLORS.slice(1), COLORS[0]]);
+checks('fSeason', [ALL, ...SEASONS], [ALL]);
+checks('fColor', [ALL, ...COLORS.slice(1), COLORS[0]], [ALL]);
 options($('qSleeve'), SLEEVES.slice(1), '', '指定なし');
 options($('qStatus'), STATUSES, '', '指定なし');
-$('fSeason').onchange = $('fColor').onchange = render;
+$('fSeason').onchange = $('fColor').onchange = onFilter;
 $('gear').onclick = () => $('settings').showModal();
 $('closeSettings').onclick = () => $('settings').close();
 $('openSearch').onclick = () => {
